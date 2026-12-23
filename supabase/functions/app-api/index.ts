@@ -21,6 +21,26 @@ const cleanContent=(kind:string,input:any)=>kind==="event"?{
   name:String(input?.name||"").trim(),scope:input?.scope||"charter",charter_id:input?.charter_id||null,distance_km:Number(input?.distance_km||0),difficulty:String(input?.difficulty||"Orta"),duration:String(input?.duration||""),surface:String(input?.surface||""),character:String(input?.character||""),notes:String(input?.notes||""),photo_path:input?.photo_path||null,status:input?.status||"active"
 };
 
+// Keep historical rows, but never surface actionable notifications for removed
+// content. New paths contain IDs; legacy paths are matched conservatively.
+function currentContentNotifications(rows:any[],sources:Record<string,any[]>,finalized:Set<string>,now=Date.now()){
+  return rows.filter(n=>{
+    const [kind,,id]=String(n.action_path||"").split(":");
+    const source=sources[kind];if(!source)return true;
+    const pendingApproval=["charterApprovals","nationalPublishApprovals"].includes(kind);
+    const title=(row:any)=>row.title||row.name||row.payload?.title||row.payload?.name;
+    const matches=id?source.filter(row=>String(row.id)===id):source.filter(row=>{
+      const name=title(row);return !!name&&(name===n.title||(n.type==="Yoklama"&&(n.title===`${name}: yoklama bekliyor`||n.body===`${name} etkinliğinin yoklaması hâlâ kapatılmadı.`)));
+    });
+    if(!matches.length)return !id;
+    return matches.some(row=>{
+      if(row.status!==(pendingApproval?"pending":"active"))return false;
+      if(kind==="news"&&row.expires_at&&new Date(row.expires_at).getTime()<=now)return false;
+      return !(kind==="events"&&n.type==="Yoklama"&&finalized.has(String(row.id)));
+    });
+  });
+}
+
 export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
   if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{...H,"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type"}});
   if(!["GET","POST"].includes(req.method))return out({error:"method_not_allowed"},405);
@@ -86,7 +106,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
       ,ctx.supabaseAdmin.from("member_badges").select("*,profiles:member_id(nick)").order("awarded_at",{ascending:false})
       ,ctx.supabaseAdmin.from("attendance").select("member_id,status")
       ,ctx.supabaseAdmin.from("announcement_reads").select("member_id,announcement_id")
-      ,ctx.supabaseAdmin.from("announcements").select("id,charter_id,scope,created_at").eq("required_read",true)
+      ,ctx.supabaseAdmin.from("announcements").select("id,charter_id,scope,created_at,expires_at").eq("required_read",true).eq("status","active")
       ,ctx.supabaseAdmin.from("event_reads").select("event_id,member_id").or(management?"event_id.not.is.null":`member_id.eq.${actor.id}`)
     ]);
     const ticketIds=(tickets.data||[]).map((x:any)=>x.id),ticketMessages=ticketIds.length?await ctx.supabaseAdmin.from("help_ticket_messages").select("*,profiles:sender_id(nick,is_app_admin)").in("ticket_id",ticketIds).order("created_at"):({data:[],error:null});
@@ -96,7 +116,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const attRate=new Map<string,{a:number,t:number}>();
     (attendanceAll.data||[]).forEach((r:any)=>{if(!["attended","absent"].includes(r.status))return;const e=attRate.get(r.member_id)||{a:0,t:0};e.t++;if(r.status==="attended")e.a++;attRate.set(r.member_id,e)});
     const readSet=new Set((readsAll.data||[]).map((r:any)=>`${r.member_id}:${r.announcement_id}`));
-    const requiredList=requiredAnnouncements.data||[];
+    const requiredList=(requiredAnnouncements.data||[]).filter((a:any)=>!a.expires_at||new Date(a.expires_at)>new Date());
     const eventReadSet=new Set((eventReads.data||[]).map((r:any)=>`${r.member_id}:${r.event_id}`));
     const eventsWithAttendance=new Set((attendance.data||[]).map((a:any)=>a.event_id));
     const finalizedEventIds=new Set((attendance.data||[]).filter((a:any)=>a.finalized).map((a:any)=>a.event_id));
@@ -134,7 +154,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const ownDeletionRequest=actor.is_app_admin?(deletionRequests.data||[]).find((x:any)=>x.member_id===actor.id)||null:(deletionRequests.data||[])[0]||null;
     if(actor.national_role==="National Road Captain"){
       const now=new Date();
-      const pendingNationalEvents=(events.data||[]).filter((e:any)=>!e.owner_charter_id&&e.status==="active"&&e.starts_at&&new Date(e.starts_at)<now&&!(attendance.data||[]).some((a:any)=>a.event_id===e.id&&a.finalized));
+      const pendingNationalEvents=(events.data||[]).filter((e:any)=>e.scope==="national"&&e.status==="active"&&e.starts_at&&new Date(e.starts_at)<now&&!(attendance.data||[]).some((a:any)=>a.event_id===e.id&&a.finalized));
       if(pendingNationalEvents.length){
         const {data:sentLogs}=await ctx.supabaseAdmin.from("admin_logs").select("target_id").eq("action","Yoklama hatırlatması gönderildi").eq("actor_id",actor.id).in("target_id",pendingNationalEvents.map((e:any)=>e.id));
         const already=new Set((sentLogs||[]).map((r:any)=>r.target_id));
@@ -145,7 +165,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
         }
       }
     }
-    return out({actor,charters:charters.data,events:visibleEvents,eventCharters:visibleEventCharters,announcements:announcements.data,routes:routes.data,attendance:visibleAttendance,kmEntries:visibleKm,clubhouseVisits:visits.data,memberNotes:notes.data,notifications:notifications.data,helpTickets:tickets.data,profiles:profiles.data,applications:applications.data,adminLogs:logs.data,clubhouseStates:clubhouseStates.data,announcementReads:announcementReads.data,eventResponses:visibleResponses,emergencyProfiles:(emergency.data||[]).filter((row:any)=>national||row.member_id===actor.id||(management&&(profiles.data||[]).some((p:any)=>p.id===row.member_id&&p.charter_id===own))),charterFinance:finance.data,charterDiscipline:discipline.data,boardPolls:polls.data,boardPollVotes:pollVotes.data,approvalRequests:visibleApprovals,helpTicketMessages:ticketMessages.data,accountDeletionRequest:ownDeletionRequest,accountDeletionRequests:actor.is_app_admin?deletionRequests.data:[],cultureItems:cultureItems.data,milestones:milestones.data,roleHistory:roleHistory.data,memberBadges:memberBadges.data,eventReads:(eventReads.data||[]).filter((row:any)=>visibleEventIds.has(row.event_id))});
+    return out({actor,charters:charters.data,events:visibleEvents,eventCharters:visibleEventCharters,announcements:announcements.data,routes:routes.data,attendance:visibleAttendance,kmEntries:visibleKm,clubhouseVisits:visits.data,memberNotes:notes.data,notifications:currentContentNotifications(notifications.data||[],{events:visibleEvents,news:announcements.data||[],routes:routes.data||[],charterApprovals:visibleApprovals,nationalPublishApprovals:visibleApprovals},finalizedEventIds),helpTickets:tickets.data,profiles:profiles.data,applications:applications.data,adminLogs:logs.data,clubhouseStates:clubhouseStates.data,announcementReads:announcementReads.data,eventResponses:visibleResponses,emergencyProfiles:(emergency.data||[]).filter((row:any)=>national||row.member_id===actor.id||(management&&(profiles.data||[]).some((p:any)=>p.id===row.member_id&&p.charter_id===own))),charterFinance:finance.data,charterDiscipline:discipline.data,boardPolls:polls.data,boardPollVotes:pollVotes.data,approvalRequests:visibleApprovals,helpTicketMessages:ticketMessages.data,accountDeletionRequest:ownDeletionRequest,accountDeletionRequests:actor.is_app_admin?deletionRequests.data:[],cultureItems:cultureItems.data,milestones:milestones.data,roleHistory:roleHistory.data,memberBadges:memberBadges.data,eventReads:(eventReads.data||[]).filter((row:any)=>visibleEventIds.has(row.event_id))});
   }
 
   if(action==="announcement.read"){
@@ -258,7 +278,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const payload=cleanContent(kind,body.data);if(!(payload as any).title&&!(payload as any).name)return out({error:"İçerik başlığı zorunlu."},400);
     (payload as any).scope=requestType==="joint_event"?"joint":"national";(payload as any)[kind==="event"?"owner_charter_id":"charter_id"]=sourceCharterId;
     const {data:item,error}=await ctx.supabaseAdmin.from("approval_requests").insert({request_type:requestType,content_kind:kind,payload,source_charter_id:sourceCharterId,target_charter_id:targetCharterId,status:"pending",submitted_by:actor.id}).select().single();if(error)return out({error:error.message},400);
-    let recipients=ctx.supabaseAdmin.from("profiles").select("id,national_role,is_app_admin,charter_role").eq("account_status","active").neq("id",actor.id);if(requestType==="joint_event")recipients=recipients.eq("charter_id",targetCharterId).not("charter_role","is",null);const {data:reviewerRows}=await recipients;const reviewers=(reviewerRows||[]).filter((x:any)=>requestType==="joint_event"||x.is_app_admin||NATIONAL_DIRECT_PUBLISH.has(x.national_role||""));if(reviewers.length)await notify(reviewers.map((x:any)=>({recipient_id:x.id,type:"Onay",title:(payload as any).title||(payload as any).name,body:requestType==="joint_event"?`${actor.nick} ortak etkinlik daveti gönderdi.`:`${actor.nick} Türkiye geneli yayın onayı istiyor.`,action_path:requestType==="joint_event"?"charterApprovals":"nationalPublishApprovals"})));
+    let recipients=ctx.supabaseAdmin.from("profiles").select("id,national_role,is_app_admin,charter_role").eq("account_status","active").neq("id",actor.id);if(requestType==="joint_event")recipients=recipients.eq("charter_id",targetCharterId).not("charter_role","is",null);const {data:reviewerRows}=await recipients;const reviewers=(reviewerRows||[]).filter((x:any)=>requestType==="joint_event"||x.is_app_admin||NATIONAL_DIRECT_PUBLISH.has(x.national_role||""));if(reviewers.length)await notify(reviewers.map((x:any)=>({recipient_id:x.id,type:"Onay",title:(payload as any).title||(payload as any).name,body:requestType==="joint_event"?`${actor.nick} ortak etkinlik daveti gönderdi.`:`${actor.nick} Türkiye geneli yayın onayı istiyor.`,action_path:`${requestType==="joint_event"?"charterApprovals":"nationalPublishApprovals"}:request:${item.id}`})));
     await audit("Onay talebi gönderildi","approval_request",item.id,{requestType,kind});return out({item});
   }
   if(action==="approval.decide"){
@@ -271,7 +291,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const {data:decision,error}=await ctx.supabaseAdmin.rpc("decide_content_approval",{p_request_id:request.id,p_actor_id:actor.id,p_approve:approved});
     if(error)return out({error:"Talep sonuçlandırılamadı veya daha önce sonuçlandı. Listeyi yenile."},409);
     const {item,publishedId}=decision;
-    const publishedTitle=(request.payload as any).title||(request.payload as any).name,publishedPath=publishedId?(request.content_kind==="event"?"events":request.content_kind==="announcement"?"news":"routes"):"approvals";
+    const publishedTitle=(request.payload as any).title||(request.payload as any).name,publishedPath=publishedId?`${request.content_kind==="event"?"events":request.content_kind==="announcement"?"news":"routes"}:${request.request_type==="joint_event"?"charter":"national"}:${publishedId}`:"approvals";
     await notify({recipient_id:request.submitted_by,type:"Onay",title:publishedTitle,body:approved?"Talep onaylandı ve yayınlandı.":"Talep reddedildi.",action_path:publishedPath});
     if(approved&&publishedId){
       const contentType=request.content_kind==="event"?"Etkinlik":request.content_kind==="announcement"?"Duyuru":"Rota";
@@ -322,7 +342,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const data=body.id?{...clean,updated_at:new Date().toISOString()}:{...clean,created_by:actor.id,updated_at:new Date().toISOString()};
     const query=body.id?ctx.supabaseAdmin.from(table).update(data).eq("id",body.id):ctx.supabaseAdmin.from(table).insert(data);const {data:saved,error}=await query.select().single();if(error)return out({error:error.message},400);await audit(body.id?"İçerik düzenlendi":"İçerik oluşturuldu",kind,saved.id,{title:saved.title||saved.name});
     if(kind==="event"&&saved.scope==="joint"&&Array.isArray(body.partnerCharterIds)){const charterIds=[saved.owner_charter_id,...body.partnerCharterIds].filter(Boolean);if(charterIds.length)await ctx.supabaseAdmin.from("event_charters").upsert(charterIds.map((charterId:string)=>({event_id:saved.id,charter_id:charterId,approval_status:"active"})),{onConflict:"event_id,charter_id"})}
-    if(!body.id){const scope=saved.scope,contentCharter=saved.owner_charter_id||saved.charter_id;let recipients=ctx.supabaseAdmin.from("profiles").select("id").eq("account_status","active").neq("id",actor.id);if(scope==="charter")recipients=recipients.eq("charter_id",contentCharter);if(scope==="joint"&&Array.isArray(body.partnerCharterIds))recipients=recipients.in("charter_id",[contentCharter,...body.partnerCharterIds].filter(Boolean));const {data:members}=await recipients;const title=saved.title||saved.name,type=kind==="event"?"Etkinlik":kind==="announcement"?"Duyuru":"Rota",basePath=kind==="event"?"events":kind==="announcement"?"news":"routes",path=`${basePath}:${scope==="national"?"national":"charter"}`;if(members?.length)await notify(members.map((m:any)=>({recipient_id:m.id,type,title,body:kind==="event"?"Yeni etkinlik yayınlandı.":kind==="announcement"?"Yeni duyuru yayınlandı.":"Yeni rota yayınlandı.",action_path:path})))}return out({item:saved});
+    if(!body.id){const scope=saved.scope,contentCharter=saved.owner_charter_id||saved.charter_id;let recipients=ctx.supabaseAdmin.from("profiles").select("id").eq("account_status","active").neq("id",actor.id);if(scope==="charter")recipients=recipients.eq("charter_id",contentCharter);if(scope==="joint"&&Array.isArray(body.partnerCharterIds))recipients=recipients.in("charter_id",[contentCharter,...body.partnerCharterIds].filter(Boolean));const {data:members}=await recipients;const title=saved.title||saved.name,type=kind==="event"?"Etkinlik":kind==="announcement"?"Duyuru":"Rota",basePath=kind==="event"?"events":kind==="announcement"?"news":"routes",path=`${basePath}:${scope==="national"?"national":"charter"}:${saved.id}`;if(members?.length)await notify(members.map((m:any)=>({recipient_id:m.id,type,title,body:kind==="event"?"Yeni etkinlik yayınlandı.":kind==="announcement"?"Yeni duyuru yayınlandı.":"Yeni rota yayınlandı.",action_path:path})))}return out({item:saved});
   }
   if(action==="content.archive"){
     const kind=String(body.kind||""),table=kind==="event"?"events":kind==="announcement"?"announcements":kind==="route"?"routes":"";if(!table)return out({error:"Geçersiz içerik."},400);
@@ -401,12 +421,12 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     return out(removing?{ok:true}:{item:saved});
   }
   if(action==="attendance.set"){
-    const {data:event}=await ctx.supabaseAdmin.from("events").select("owner_charter_id").eq("id",body.eventId).maybeSingle();if(!event)return out({error:"Etkinlik bulunamadı."},404);const canManageAttendance=manages("event",event.owner_charter_id)||actor.national_role==="National Road Captain";if(!canManageAttendance)return out({error:"Yoklama yönetimi yetkin yok."},403);
+    const {data:event}=await ctx.supabaseAdmin.from("events").select("owner_charter_id,status").eq("id",body.eventId).maybeSingle();if(!event)return out({error:"Etkinlik bulunamadı."},404);if(event.status!=="active")return out({error:"Arşivlenmiş etkinliğin yoklaması değiştirilemez."},409);const canManageAttendance=manages("event",event.owner_charter_id)||actor.national_role==="National Road Captain";if(!canManageAttendance)return out({error:"Yoklama yönetimi yetkin yok."},403);
     const status=String(body.status||"waiting");if(!["waiting","attended","absent","excused"].includes(status))return out({error:"Geçersiz yoklama durumu."},400);
     const {data:item,error}=await ctx.supabaseAdmin.from("attendance").upsert({event_id:body.eventId,member_id:body.memberId,status,marked_by:actor.id,marked_at:new Date().toISOString()},{onConflict:"event_id,member_id"}).select().single();if(error)return out({error:error.message},400);return out({item});
   }
   if(action==="attendance.finalize"){
-    const {data:event}=await ctx.supabaseAdmin.from("events").select("owner_charter_id").eq("id",body.eventId).maybeSingle();if(!event)return out({error:"Etkinlik bulunamadı."},404);const canFinalize=manages("event",event.owner_charter_id)||actor.national_role==="National Road Captain";if(!canFinalize)return out({error:"Yetkisiz işlem."},403);const {data,error}=await ctx.supabaseAdmin.rpc("finalize_event_attendance",{p_event_id:body.eventId,p_actor_id:actor.id});if(error)return out({error:error.message},400);return out({credited:data});
+    const {data:event}=await ctx.supabaseAdmin.from("events").select("owner_charter_id,status").eq("id",body.eventId).maybeSingle();if(!event)return out({error:"Etkinlik bulunamadı."},404);if(event.status!=="active")return out({error:"Arşivlenmiş etkinliğin yoklaması kapatılamaz."},409);const canFinalize=manages("event",event.owner_charter_id)||actor.national_role==="National Road Captain";if(!canFinalize)return out({error:"Yetkisiz işlem."},403);const {data,error}=await ctx.supabaseAdmin.rpc("finalize_event_attendance",{p_event_id:body.eventId,p_actor_id:actor.id});if(error)return out({error:error.message},400);return out({credited:data});
   }
   if(action==="notification.read"||action==="notification.delete"){
     const query=action.endsWith("delete")?ctx.supabaseAdmin.from("notifications").delete():ctx.supabaseAdmin.from("notifications").update({read_at:new Date().toISOString()});

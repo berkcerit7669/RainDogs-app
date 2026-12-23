@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {stripTypeScriptTypes} from 'node:module';
+const html=fs.readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const api=fs.readFileSync(new URL('../supabase/functions/app-api/index.ts',import.meta.url),'utf8');
+const helpers=html.slice(html.indexOf('function eventIsRemoved('),html.indexOf('function canDeleteManagedEvent('));
+const lifecycle=html.slice(html.indexOf('function eventLifecycle('),html.indexOf('\nfunction participationClosed('));
+const functionLine=name=>html.split('\n').find(line=>line.startsWith(`function ${name}(`));
+function dashboard(rows){const c={events:rows,charterEvents:[],attendanceMeta:{},eventRuntimeMap:{},eventStartDate:e=>e.iso?new Date(e.iso):null,eventByAttendanceKey:()=>null,charterName:()=> 'A',applications:[],kmEntries:[],helpTickets:[],canApproveMembership:()=>true};vm.createContext(c);vm.runInContext(helpers+lifecycle+'\n'+functionLine('globalPendingCounts')+'\n'+functionLine('charterPendingCounts'),c);return c}
+const event={id:'event',ownerCharter:'A',iso:'2020-01-01',status:'active'};
+for(const status of ['archived','Arşivlendi','İptal','rejected'])test(`Removed ${status} event never contributes a dashboard alert`,()=>{const c=dashboard([{...event,status}]);assert.equal(c.globalPendingCounts().total,0);assert.equal(c.charterPendingCounts().total,0);assert.notEqual(c.eventLifecycle('event',c.events[0]),'Yoklama Bekliyor')});
+test('Duplicate event contributes one real pending task in both scopes',()=>{const c=dashboard([event]);c.charterEvents=[{...event}];assert.equal(c.globalPendingCounts().attendance,1);assert.equal(c.charterPendingCounts().attendance,1)});
+test('Finalized event and unpublished request never contribute attendance tasks',()=>{const c=dashboard([event,{...event,id:'request',backendRequest:true},{...event,id:'pending',status:'pending'}]);c.attendanceMeta.event={finalized:true};assert.equal(c.globalPendingCounts().total,0)});
+test('Archived event stays absent from dashboard after reload',()=>{const c=dashboard([event]);assert.equal(c.globalPendingCounts().total,1);c.events[0]={...event,status:'archived'};const restored=dashboard(JSON.parse(JSON.stringify(c.events)));assert.equal(restored.globalPendingCounts().total,0);assert.equal(restored.charterPendingCounts().total,0)});
+test('Missing event is not an open participation target',()=>{const c=dashboard([]);assert.equal(c.eventLifecycle('gone'),'Bulunamadı')});
+test('Archived required announcement never locks navigation',()=>{const code=html.slice(html.indexOf('function getUnreadRequiredNews('),html.indexOf('\nfunction showOnboarding('));const c={allNews:()=>[{id:'gone',required:true,status:'archived'},{id:'active',required:true,status:'active'}],announcementIsArchived:n=>n.status==='archived',isNewsRead:()=>false};vm.createContext(c);vm.runInContext(code,c);assert.deepEqual(Array.from(c.getUnreadRequiredNews(),n=>n.id),['active'])});
+const ctx={};vm.createContext(ctx);vm.runInContext(stripTypeScriptTypes(api.slice(api.indexOf('function currentContentNotifications('),api.indexOf('export default'))),ctx);
+const filter=(n,source=[],finalized=[])=>ctx.currentContentNotifications([n],{events:source,news:source,routes:source,charterApprovals:source,nationalPublishApprovals:source},new Set(finalized));
+for(const kind of ['events','news','routes'])test(`Archived ${kind} notification hidden by stable ID`,()=>{assert.equal(filter({action_path:`${kind}:national:e`,title:'Old title'},[{id:'e',status:'archived',title:'Renamed'}]).length,0)});
+test('Legacy archived notification hidden by exact title',()=>{assert.equal(filter({action_path:'events:national',title:'Ride'},[{id:'e',status:'archived',title:'Ride'}]).length,0)});
+test('Legacy notification is kept when same title has active content',()=>{assert.equal(filter({action_path:'events:national',title:'Ride'},[{id:'e',status:'archived',title:'Ride'},{id:'new',status:'active',title:'Ride'}]).length,1)});
+test('Unknown legacy notification is retained instead of guessing target',()=>{assert.equal(filter({action_path:'events',title:'Unidentified'},[]).length,1)});
+test('Missing explicit target has no actionable notification',()=>{assert.equal(filter({action_path:'events:national:missing'},[]).length,0)});
+test('Completed attendance reminder hidden but publication notification retained',()=>{const source=[{id:'e',status:'active'}];assert.equal(filter({action_path:'events:national:e',type:'Yoklama'},source,['e']).length,0);assert.equal(filter({action_path:'events:national:e',type:'Etkinlik'},source,['e']).length,1)});
+test('Resolved approval request notification is hidden',()=>{assert.equal(filter({action_path:'nationalPublishApprovals:request:r'},[{id:'r',status:'approved'}]).length,0)});
+test('Expired announcement notification is hidden',()=>{assert.equal(filter({action_path:'news:national:e'},[{id:'e',status:'active',expires_at:'2000-01-01'}]).length,0)});

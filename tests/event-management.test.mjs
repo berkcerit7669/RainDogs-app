@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const html=fs.readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const client=fs.readFileSync(new URL('../supabase-data.js',import.meta.url),'utf8');
-const helpers=html.slice(html.indexOf('function canDeleteManagedEvent('),html.indexOf('\nfunction managedEvent('));
+const helpers=html.slice(html.indexOf('function eventIsRemoved('),html.indexOf('\nfunction managedEvent('));
 function harness(user={appAdmin:true},rows=[]){
  const c={currentUser:user,charterEvents:rows,events:[],isApplicationAdmin:u=>u.appAdmin===true,canEditEventV56:()=>false,canUseGlobalManagement:()=>true,canEditLocalItem:()=>false,charterName:()=> 'A',charterCapabilities:()=>({events:true}),eventRuntimeMap:{},eventLifecycle:(_,e)=>e.phase||'Katılım Açık',escapeHtml:x=>String(x??''),section:()=>'',emptyState:()=>''};vm.createContext(c);vm.runInContext(helpers,c);return c;
 }
