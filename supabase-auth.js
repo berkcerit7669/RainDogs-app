@@ -197,12 +197,13 @@
     }
   };
 
+  let refreshInFlight=null;
   async function authenticatedSession() {
     let session = readSession();
     if (!session) throw new Error("Oturum gerekli.");
     if (!sessionIsFresh(session)) {
-      session = await refreshSession(session);
-      saveSession(session, localStorage.getItem("rdRememberMe") === "1");
+      if(!refreshInFlight)refreshInFlight=refreshSession(session).then(next=>{saveSession(next,localStorage.getItem("rdRememberMe")==="1");return next}).finally(()=>{refreshInFlight=null});
+      session = await refreshInFlight;
     }
     return session;
   }

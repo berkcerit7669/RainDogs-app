@@ -5,6 +5,7 @@ const H={"Content-Type":"application/json; charset=utf-8","Access-Control-Allow-
 const out=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:H});
 const NATIONAL_FULL=new Set(["Amir","NVP","National Secretary","National Sgt. at Arms"]);
 const NATIONAL_DIRECT_PUBLISH=new Set(["Amir","NVP","National Secretary"]);
+const validPushEndpoint=(value:string)=>{try{const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password&&(!u.port||u.port==="443")&&(u.hostname==="fcm.googleapis.com"||u.hostname==="updates.push.services.mozilla.com"||u.hostname.endsWith(".notify.windows.com")||u.hostname==="web.push.apple.com"||u.hostname.endsWith(".push.apple.com"))}catch{return false}};
 const LEVEL_RANK:{[key:string]:number}={hangaround:0,prospect:1,member:2};
 const MANUAL_BADGES=new Set(["Iron Butt","Iron Rider","Nomad","Lone Dog","Dogometer","Road King","Night Dog","Border Stray","Asphalt Scars","Grease & Blood"]);
 const LOCAL_CONTENT:{[key:string]:Set<string>}={
@@ -22,17 +23,20 @@ const cleanContent=(kind:string,input:any)=>kind==="event"?{
 
 export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
   if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{...H,"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type"}});
+  if(!["GET","POST"].includes(req.method))return out({error:"method_not_allowed"},405);
   const token=req.headers.get("authorization")?.replace(/^Bearer\s+/i,"");
   if(!token)return out({error:"Oturum gerekli."},401);
   const {data:auth}=await ctx.supabaseAdmin.auth.getUser(token);if(!auth.user)return out({error:"Oturum geçersiz."},401);
   const {data:actor,error:actorErr}=await ctx.supabaseAdmin.from("profiles").select("id,nick,account_status,charter_id,charter_role,national_role,is_app_admin,member_level").eq("id",auth.user.id).maybeSingle();
   if(actorErr||!actor||actor.account_status!=="active")return out({error:"Aktif üyelik gerekli."},403);
-  const body=req.method==="GET"?{}:await req.json().catch(()=>({}));
+  const body=req.method==="GET"?{}:await req.json().catch(()=>null);
+  if(!body||typeof body!=="object"||Array.isArray(body))return out({error:"Geçersiz JSON isteği."},400);
   const url=new URL(req.url),action=url.searchParams.get("action")||body.action||"bootstrap";
+  if(req.method==="GET"&&!["bootstrap","archive.list"].includes(action))return out({error:"Bu işlem POST gerektirir."},405);
   const national=!!actor.is_app_admin||!!actor.national_role;
   const fullNational=!!actor.is_app_admin||NATIONAL_FULL.has(actor.national_role||"");
   const boardMember=national||actor.charter_role==="President";
-  const manages=(kind:string,cid:string|null)=>fullNational||(cid===actor.charter_id&&LOCAL_CONTENT[kind]?.has(actor.charter_role||""));
+  const manages=(kind:string,cid:string|null)=>fullNational||(!!cid&&cid===actor.charter_id&&LOCAL_CONTENT[kind]?.has(actor.charter_role||""));
   const canFinance=national||["President","Vice President","Treasurer"].includes(actor.charter_role||"");
   const canDiscipline=national||["President","Vice President","Sgt. at Arms"].includes(actor.charter_role||"");
   const audit=async(actionName:string,targetType:string,targetId:string,detail:unknown={})=>{await ctx.supabaseAdmin.from("admin_logs").insert({actor_id:actor.id,action:actionName,target_type:targetType,target_id:targetId,detail})};
@@ -45,7 +49,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     if(!subscriptions?.length)return;
     webpush.setVapidDetails("mailto:admin@raindogs.app",vapidPublic,vapidPrivate);
     const byRecipient=new Map(rows.map((x:any)=>[x.recipient_id,x]));
-    await Promise.allSettled(subscriptions.map(async(sub:any)=>{const n:any=byRecipient.get(sub.member_id);if(!n)return;try{await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},JSON.stringify({title:n.title||"RainDogs",body:n.body||"Yeni bildirimin var.",tag:`raindogs-${n.type||"notification"}`,url:`./?screen=${encodeURIComponent(n.action_path||"notifications")}`}))}catch(error:any){if([404,410].includes(Number(error?.statusCode)))await ctx.supabaseAdmin.from("push_subscriptions").delete().eq("id",sub.id)}}));
+    await Promise.allSettled(subscriptions.map(async(sub:any)=>{const n:any=byRecipient.get(sub.member_id);if(!n||!validPushEndpoint(sub.endpoint))return;try{await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},JSON.stringify({title:n.title||"RainDogs",body:n.body||"Yeni bildirimin var.",tag:`raindogs-${n.type||"notification"}`,url:`./?screen=${encodeURIComponent(n.action_path||"notifications")}`}))}catch(error:any){if([404,410].includes(Number(error?.statusCode)))await ctx.supabaseAdmin.from("push_subscriptions").delete().eq("id",sub.id)}}));
   };
 
   if(action==="bootstrap"){
@@ -141,7 +145,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
         }
       }
     }
-    return out({actor,charters:charters.data,events:visibleEvents,eventCharters:visibleEventCharters,announcements:announcements.data,routes:routes.data,attendance:visibleAttendance,kmEntries:visibleKm,clubhouseVisits:visits.data,memberNotes:notes.data,notifications:notifications.data,helpTickets:tickets.data,profiles:profiles.data,applications:applications.data,adminLogs:logs.data,clubhouseStates:clubhouseStates.data,announcementReads:announcementReads.data,eventResponses:visibleResponses,emergencyProfiles:emergency.data,charterFinance:finance.data,charterDiscipline:discipline.data,boardPolls:polls.data,boardPollVotes:pollVotes.data,approvalRequests:visibleApprovals,helpTicketMessages:ticketMessages.data,accountDeletionRequest:ownDeletionRequest,accountDeletionRequests:actor.is_app_admin?deletionRequests.data:[],cultureItems:cultureItems.data,milestones:milestones.data,roleHistory:roleHistory.data,memberBadges:memberBadges.data,eventReads:eventReads.data});
+    return out({actor,charters:charters.data,events:visibleEvents,eventCharters:visibleEventCharters,announcements:announcements.data,routes:routes.data,attendance:visibleAttendance,kmEntries:visibleKm,clubhouseVisits:visits.data,memberNotes:notes.data,notifications:notifications.data,helpTickets:tickets.data,profiles:profiles.data,applications:applications.data,adminLogs:logs.data,clubhouseStates:clubhouseStates.data,announcementReads:announcementReads.data,eventResponses:visibleResponses,emergencyProfiles:(emergency.data||[]).filter((row:any)=>national||row.member_id===actor.id||(management&&(profiles.data||[]).some((p:any)=>p.id===row.member_id&&p.charter_id===own))),charterFinance:finance.data,charterDiscipline:discipline.data,boardPolls:polls.data,boardPollVotes:pollVotes.data,approvalRequests:visibleApprovals,helpTicketMessages:ticketMessages.data,accountDeletionRequest:ownDeletionRequest,accountDeletionRequests:actor.is_app_admin?deletionRequests.data:[],cultureItems:cultureItems.data,milestones:milestones.data,roleHistory:roleHistory.data,memberBadges:memberBadges.data,eventReads:(eventReads.data||[]).filter((row:any)=>visibleEventIds.has(row.event_id))});
   }
 
   if(action==="announcement.read"){
@@ -262,8 +266,11 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const nationalApprover=!!actor.is_app_admin||NATIONAL_DIRECT_PUBLISH.has(actor.national_role||"");const jointApprover=request.target_charter_id===actor.charter_id&&!!actor.charter_role;
     if(request.request_type==="national_content"&&!nationalApprover)return out({error:"Türkiye geneli yayın onayı yetkin yok."},403);if(request.request_type==="joint_event"&&!fullNational&&!jointApprover)return out({error:"Ortak etkinlik onayı yetkin yok."},403);
     if(request.request_type==="national_content"&&actor.national_role==="National Secretary"&&request.submitted_by===actor.id)return out({error:"Kendi yayın talebini Amir veya NVP onaylamalı."},403);
-    const approved=body.approve!==false;let publishedId:string|null=null;if(approved){const table=request.content_kind==="event"?"events":request.content_kind==="announcement"?"announcements":"routes",data={...cleanContent(request.content_kind,request.payload),created_by:request.submitted_by,updated_at:new Date().toISOString()};const {data:saved,error}=await ctx.supabaseAdmin.from(table).insert(data).select().single();if(error)return out({error:error.message},400);publishedId=saved.id;if(request.request_type==="joint_event")await ctx.supabaseAdmin.from("event_charters").upsert([{event_id:saved.id,charter_id:request.source_charter_id,approval_status:"active"},{event_id:saved.id,charter_id:request.target_charter_id,approval_status:"active"}],{onConflict:"event_id,charter_id"})}
-    const {data:item,error}=await ctx.supabaseAdmin.from("approval_requests").update({status:approved?"approved":"rejected",decided_by:actor.id,decided_at:new Date().toISOString()}).eq("id",request.id).select().single();if(error)return out({error:error.message},400);
+    if(typeof body.approve!=="boolean")return out({error:"Onay veya ret kararı gerekli."},400);
+    const approved=body.approve;
+    const {data:decision,error}=await ctx.supabaseAdmin.rpc("decide_content_approval",{p_request_id:request.id,p_actor_id:actor.id,p_approve:approved});
+    if(error)return out({error:"Talep sonuçlandırılamadı veya daha önce sonuçlandı. Listeyi yenile."},409);
+    const {item,publishedId}=decision;
     const publishedTitle=(request.payload as any).title||(request.payload as any).name,publishedPath=publishedId?(request.content_kind==="event"?"events":request.content_kind==="announcement"?"news":"routes"):"approvals";
     await notify({recipient_id:request.submitted_by,type:"Onay",title:publishedTitle,body:approved?"Talep onaylandı ve yayınlandı.":"Talep reddedildi.",action_path:publishedPath});
     if(approved&&publishedId){
@@ -273,7 +280,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
       const {data:members}=await recipients;
       if(members?.length)await notify(members.map((m:any)=>({recipient_id:m.id,type:contentType,title:publishedTitle,body:request.request_type==="joint_event"?"Yeni ortak etkinlik yayınlandı.":"Yeni Türkiye geneli içerik yayınlandı.",action_path:publishedPath})));
     }
-    await audit(approved?"Talep onaylandı":"Talep reddedildi","approval_request",request.id,{publishedId});return out({item,publishedId});
+    return out({item,publishedId});
   }
   if(action==="approval.delete"){
     const {data:request}=await ctx.supabaseAdmin.from("approval_requests").select("*").eq("id",body.id).eq("status","pending").maybeSingle();if(!request)return out({error:"Bekleyen talep bulunamadı."},404);
@@ -281,7 +288,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const nationalApprover=!!actor.is_app_admin||NATIONAL_DIRECT_PUBLISH.has(actor.national_role||"");const jointApprover=request.target_charter_id===actor.charter_id&&!!actor.charter_role;
     const canManage=request.request_type==="national_content"?nationalApprover:(fullNational||jointApprover);
     if(!own&&!canManage)return out({error:"Yetkisiz işlem."},403);
-    const {error}=await ctx.supabaseAdmin.from("approval_requests").delete().eq("id",body.id);if(error)return out({error:error.message},400);
+    const {error}=await ctx.supabaseAdmin.from("approval_requests").delete().eq("id",body.id).eq("status","pending");if(error)return out({error:error.message},400);
     await audit("Onay talebi silindi","approval_request",body.id,{requestType:request.request_type,kind:request.content_kind});return out({ok:true});
   }
   if(action==="approval.update"){
@@ -292,13 +299,22 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     if(!own&&!canManage)return out({error:"Yetkisiz işlem."},403);
     const payload=cleanContent(request.content_kind,body.data);if(!(payload as any).title&&!(payload as any).name)return out({error:"İçerik başlığı zorunlu."},400);
     (payload as any).scope=request.payload.scope;(payload as any)[request.content_kind==="event"?"owner_charter_id":"charter_id"]=request.source_charter_id;
-    const {data:item,error}=await ctx.supabaseAdmin.from("approval_requests").update({payload}).eq("id",body.id).select().single();if(error)return out({error:error.message},400);
+    const {data:item,error}=await ctx.supabaseAdmin.from("approval_requests").update({payload}).eq("id",body.id).eq("status","pending").select().single();if(error)return out({error:error.message},400);
     await audit("Onay talebi düzenlendi","approval_request",body.id,{requestType:request.request_type,kind:request.content_kind});return out({item});
   }
 
   if(action==="content.save"){
     const kind=String(body.kind||""),table=kind==="event"?"events":kind==="announcement"?"announcements":kind==="route"?"routes":"";if(!table)return out({error:"Geçersiz içerik."},400);
-    let cid=body.data?.owner_charter_id||body.data?.charter_id||null;if(!cid&&body.id){const {data:existing}=await ctx.supabaseAdmin.from(table).select("owner_charter_id,charter_id").eq("id",body.id).maybeSingle();cid=existing?.owner_charter_id||existing?.charter_id||null}if(!manages(kind,cid))return out({error:"Bu içerik için yetkin yok."},403);
+    const ownerField=kind==="event"?"owner_charter_id":"charter_id";
+    const cid=body.data?.[ownerField]||null;
+    if(body.id){
+      const {data:existing,error}=await ctx.supabaseAdmin.from(table).select(`scope,${ownerField}`).eq("id",body.id).maybeSingle();
+      if(error)return out({error:"İçerik okunamadı."},400);
+      if(!existing)return out({error:"İçerik bulunamadı."},404);
+      if(!manages(kind,existing[ownerField])||(existing.scope==="national"&&!actor.is_app_admin&&!NATIONAL_DIRECT_PUBLISH.has(actor.national_role||"")))return out({error:"Bu içerik için yetkin yok."},403);
+    }
+    if(!manages(kind,cid))return out({error:"Bu içerik için yetkin yok."},403);
+    if(body.data?.scope==="joint"&&!fullNational)return out({error:"Ortak etkinlik için onay talebi gönder."},403);
     if(body.data?.scope==="national"&&!actor.is_app_admin&&!NATIONAL_DIRECT_PUBLISH.has(actor.national_role||""))return out({error:"Türkiye geneli içerik Amir, NVP veya National Secretary onayı gerektirir."},403);
     const clean=cleanContent(kind,body.data);
     const contentTitle=kind==="route"?(clean as any).name:(clean as any).title;
@@ -310,7 +326,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
   }
   if(action==="content.archive"){
     const kind=String(body.kind||""),table=kind==="event"?"events":kind==="announcement"?"announcements":kind==="route"?"routes":"";if(!table)return out({error:"Geçersiz içerik."},400);
-    const {data:item}=await ctx.supabaseAdmin.from(table).select("*").eq("id",body.id).maybeSingle();const cid=item?.owner_charter_id||item?.charter_id;if(!item||!manages(kind,cid))return out({error:"Yetkisiz işlem."},403);
+    const {data:item}=await ctx.supabaseAdmin.from(table).select("*").eq("id",body.id).maybeSingle();const cid=item?.owner_charter_id||item?.charter_id;if(!item||!manages(kind,cid)||(item.scope==="national"&&!actor.is_app_admin&&!NATIONAL_DIRECT_PUBLISH.has(actor.national_role||"")))return out({error:"Yetkisiz işlem."},403);
     const {error}=await ctx.supabaseAdmin.from(table).update({status:body.restore?"active":"archived",updated_at:new Date().toISOString()}).eq("id",body.id);if(error)return out({error:error.message},400);await audit(body.restore?"Arşivden çıkarıldı":"Arşivlendi",kind,body.id);return out({ok:true});
   }
   if(action==="clubhouse.enter"){
@@ -364,7 +380,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     if(lookupError)return out({error:lookupError.message},400);
     if(!item)return out({error:"Kayıt bulunamadı."},404);
     const review=action==="km.approve";
-    const manager=fullNational||(national&&!!actor.charter_id&&actor.charter_id===item.profiles?.charter_id);
+    const manager=fullNational||((national||!!actor.charter_role)&&!!actor.charter_id&&actor.charter_id===item.profiles?.charter_id);
     if(!manager&&(review||item.member_id!==actor.id))return out({error:"Yetkisiz işlem."},403);
     if(review&&typeof body.approve!=="boolean")return out({error:"Onay veya ret kararı gerekli."},400);
     const conflict=()=>out({error:"Kayıt değişti veya sonuçlandı. Listeyi yenile."},409);
@@ -400,7 +416,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     const {error}=await ctx.supabaseAdmin.from("notifications").delete().eq("recipient_id",actor.id);if(error)return out({error:error.message},400);return out({ok:true});
   }
   if(action==="push.subscribe"){
-    const endpoint=String(body.endpoint||""),p256dh=String(body.keys?.p256dh||""),authKey=String(body.keys?.auth||"");if(!endpoint.startsWith("https://")||!p256dh||!authKey)return out({error:"Geçersiz cihaz aboneliği."},400);
+    const endpoint=String(body.endpoint||""),p256dh=String(body.keys?.p256dh||""),authKey=String(body.keys?.auth||"");if(!validPushEndpoint(endpoint)||!p256dh||!authKey)return out({error:"Geçersiz cihaz aboneliği."},400);
     const {error}=await ctx.supabaseAdmin.from("push_subscriptions").upsert({member_id:actor.id,endpoint,p256dh,auth:authKey,user_agent:String(body.userAgent||"").slice(0,500),updated_at:new Date().toISOString()},{onConflict:"endpoint"});if(error)return out({error:error.message},400);return out({ok:true});
   }
   if(action==="push.unsubscribe"){
@@ -497,8 +513,10 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
   if(action==="application.decide"){
     const {data:target}=await ctx.supabaseAdmin.from("profiles").select("*").eq("id",body.memberId).eq("account_status","pending").maybeSingle();if(!target)return out({error:"Bekleyen başvuru bulunamadı."},404);
     const reviewer=actor.is_app_admin||fullNational||(actor.charter_role==="Sgt. at Arms"&&actor.charter_id===target.charter_id);if(!reviewer)return out({error:"Başvuru onaylama yetkin yok."},403);
-    const approved=body.approve!==false,patch=approved?{account_status:"active",member_level:target.requested_member_level||target.member_level,charter_role:target.requested_charter_role||target.charter_role,national_role:fullNational?(target.requested_national_role||target.national_role):target.national_role,approved_by:actor.id,approved_at:new Date().toISOString(),updated_at:new Date().toISOString()}:{account_status:"rejected",approved_by:actor.id,approved_at:new Date().toISOString(),updated_at:new Date().toISOString()};
-    const {data:item,error}=await ctx.supabaseAdmin.from("profiles").update(patch).eq("id",target.id).select().single();if(error)return out({error:error.message},400);
+    if(typeof body.approve!=="boolean")return out({error:"Onay veya ret kararı gerekli."},400);
+    if(body.approve&&!fullNational&&(target.requested_charter_role==="President"||target.requested_national_role))return out({error:"Bu görev National onayı gerektirir."},403);
+    const approved=body.approve,patch=approved?{account_status:"active",member_level:target.requested_member_level||target.member_level,charter_role:target.requested_charter_role||target.charter_role,national_role:fullNational?(target.requested_national_role||target.national_role):target.national_role,approved_by:actor.id,approved_at:new Date().toISOString(),updated_at:new Date().toISOString()}:{account_status:"rejected",approved_by:actor.id,approved_at:new Date().toISOString(),updated_at:new Date().toISOString()};
+    const {data:item,error}=await ctx.supabaseAdmin.from("profiles").update(patch).eq("id",target.id).eq("account_status","pending").select().single();if(error)return out({error:error.message},409);
     if(approved){const today=new Date().toISOString().slice(0,10);if((patch as any).charter_role&&(patch as any).charter_role!==target.charter_role)await ctx.supabaseAdmin.from("role_history").insert({member_id:target.id,role_scope:"charter",role_name:(patch as any).charter_role,started_at:today});if((patch as any).national_role&&(patch as any).national_role!==target.national_role)await ctx.supabaseAdmin.from("role_history").insert({member_id:target.id,role_scope:"national",role_name:(patch as any).national_role,started_at:today});await ctx.supabaseAdmin.from("membership_milestones").upsert({member_id:target.id,milestone:(patch as any).member_level,occurred_on:today,recorded_by:actor.id},{onConflict:"member_id,milestone",ignoreDuplicates:true})}
     if(target.full_name)await ctx.supabaseAdmin.from("notifications").update({read_at:new Date().toISOString()}).eq("type","Başvuru").ilike("body",`%${target.full_name}%`).is("read_at",null);
     await audit(approved?"Üyelik onaylandı":"Üyelik reddedildi","profile",target.id);await notify({recipient_id:target.id,type:"Üyelik",title:approved?"Üyeliğin onaylandı":"Başvurun reddedildi",body:approved?"Artık uygulamayı tam yetkiyle kullanabilirsin.":"Başvurun yönetim tarafından reddedildi.",action_path:"profile"});return out({item});

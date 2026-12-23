@@ -27,6 +27,12 @@ export default {
     if (req.method !== "POST") return fail("method_not_allowed", 405);
     let body: Record<string, unknown>;
     try { body = await req.json(); } catch { return fail("Geçersiz başvuru."); }
+    if(!body||typeof body!=="object"||Array.isArray(body))return fail("Geçersiz başvuru.");
+    const ip=req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()||"unknown";
+    const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(`registration:${ip}`));
+    const rateKey=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+    const {data:allowed,error:rateError}=await ctx.supabaseAdmin.rpc("consume_nick_login_attempt",{p_key_hash:rateKey});
+    if(rateError||!allowed)return fail("Çok fazla başvuru denemesi. Daha sonra tekrar dene.",429);
     const fullName = String(body.fullName ?? "").trim();
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");

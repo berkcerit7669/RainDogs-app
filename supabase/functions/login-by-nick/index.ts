@@ -44,9 +44,9 @@ async function profileByIdentifier(admin: ReturnType<typeof createClient>, ident
     return data || null;
   }
   const selection = "id,nick,full_name,member_level,account_status,charter_id,charter_role,national_role,is_app_admin,charters(name)";
-  const { data: nickRows } = await admin.from("profiles").select(selection).ilike("nick", identifier).limit(2);
+  const { data: nickRows } = await admin.from("profiles").select(selection).ilike("nick", identifier.replace(/[\\%_]/g, "\\$&")).limit(2);
   if (nickRows?.length === 1 && !String(identifier).toLocaleLowerCase("tr-TR").startsWith("atanmadı-")) return nickRows[0];
-  const { data: nameRows } = await admin.from("profiles").select(selection).ilike("full_name", identifier).limit(2);
+  const { data: nameRows } = await admin.from("profiles").select(selection).ilike("full_name", identifier.replace(/[\\%_]/g, "\\$&")).limit(2);
   return nameRows?.length === 1 ? nameRows[0] : null;
 }
 
@@ -63,6 +63,7 @@ export default {
       return failure(400);
     }
 
+    if(!payload||typeof payload!=="object"||Array.isArray(payload))return failure(400);
     const identifier = String(payload.identifier ?? payload.nick ?? "").trim();
     const password = String(payload.password ?? "");
     if (identifier.length < 2 || identifier.length > 160 || password.length < 6 || password.length > 128) return failure();

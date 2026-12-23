@@ -1526,7 +1526,7 @@ function deleteCultureItem(id){
 }
 function assignNick(i){const list=allMembers();const n=prompt("Yeni nick:",list[i].nick);if(!n)return;if(allNickKeys().includes(n.toLowerCase())&&n.toLowerCase()!==list[i].nick.toLowerCase()){alert("Bu nick alınmış.");return}list[i].nick=n;alert("Prototipte yerleşik üyeler kalıcı düzenlenmez. Backend aşamasında bu işlem kalıcı olacak.")}
 function editMember(i){alert("Üye düzenleme ekranı prototipte gösterim amaçlı. Backend aşamasında rol, chapter ve erişim güncellenebilir olacak.")}
-function adminKmScreen(){const pending=kmEntries.filter(k=>k.status==="Onay Bekliyor");return section("Onayları")+(pending.map(k=>card(`<div class="meta">${pill(k.status)}<span>${k.date}</span></div><h3>${k.memberNick}</h3><p>${k.route}<br>${k.km} km · ${k.type}<br>Kanıt: ${k.proof||"-"}</p><div class="btnRow" style="margin-top:12px"><button class="btn primary" onclick="approveKm('${k.id}')">Onayla</button><button class="btn ghost" onclick="openKmRequestEditor('${k.id}')">Düzenle</button><button class="btn danger" onclick="deleteKmRequest('${k.id}')">Sil</button></div>`)).join("")||card("<h3>Bekleyen km kaydı yok</h3><p>Yeni kilometre kayıtları burada görünür.</p>"))}
+function adminKmScreen(){const pending=kmEntries.filter(k=>k.status==="Onay Bekliyor");return section("Onayları")+(pending.map(k=>card(`<div class="meta">${pill(k.status)}<span>${k.date}</span></div><h3>${escapeHtml(k.memberNick)}</h3><p>${escapeHtml(k.route)}<br>${k.km} km · ${k.type}<br>Kanıt: ${escapeHtml(k.proof||"-")}</p><div class="btnRow" style="margin-top:12px"><button class="btn primary" onclick="approveKm('${k.id}')">Onayla</button><button class="btn ghost" onclick="openKmRequestEditor('${k.id}')">Düzenle</button><button class="btn danger" onclick="deleteKmRequest('${k.id}')">Sil</button></div>`)).join("")||card("<h3>Bekleyen km kaydı yok</h3><p>Yeni kilometre kayıtları burada görünür.</p>"))}
 function formatTurkishDate(value){if(!value)return "-";const d=new Date(value+"T00:00:00");return d.toLocaleDateString("tr-TR",{day:"2-digit",month:"long",year:"numeric"})}
 function createEvent(){if(!eventTitle.value||!eventDate.value){showToast("Etkinlik adı ve tarih zorunlu.");return}const locationValue=document.getElementById("eventLocation")?.value||"Belirlenecek";const distanceValue=document.getElementById("eventDistance")?.value||"Belirlenecek";const e={title:eventTitle.value.trim(),date:formatTurkishDate(eventDate.value),iso:eventDate.value,time:eventTime.value||"-",location:locationValue,route:eventRoute.value||"Rota belirlenecek",distance:distanceValue,type:"Etkinlik",attending:0,status:false,order:events.length+1,options:{}};customEvents.push(e);events.push(e);localStorage.setItem("rdEvents",JSON.stringify(customEvents));showToast("Etkinlik oluşturuldu.");go("events")}
 function createNationalRoute(){
@@ -4093,8 +4093,8 @@ cancelManagedEvent=function(key){const e=managedEvent(key);if(!e||(!canUseGlobal
 
 syncLoginType();syncRegisterNickMode();syncChapterOptions();boot();updateHeaderNotifDot();
 </script>
-<script src="supabase-auth.js?v=87"></script>
-<script src="supabase-data.js?v=112"></script>
+<script src="supabase-auth.js?v=88"></script>
+<script src="supabase-data.js?v=113"></script>
 <script src="push-client.js?v=85"></script>
 <div id="detailOverlay" class="detailOverlay" onclick="closeDetail()"><div id="detailPanel" class="detailPanel" onclick="event.stopPropagation()"></div></div>
 <input id="avatarUpload" type="file" accept="image/*" style="display:none" onchange="handleAvatarUpload(event)">

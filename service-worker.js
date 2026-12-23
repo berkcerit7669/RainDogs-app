@@ -1,5 +1,5 @@
-const CACHE_NAME = "raindogs-shell-v74";
-const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./supabase-config.js?v=81", "./supabase-auth.js?v=87", "./supabase-data.js?v=112", "./push-client.js?v=85"];
+const CACHE_NAME = "raindogs-shell-v75";
+const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./supabase-config.js?v=81", "./supabase-auth.js?v=88", "./supabase-data.js?v=113", "./push-client.js?v=85"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -11,9 +11,10 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  if(new URL(event.request.url).origin!==self.location.origin)return;
   const isDocument = event.request.mode === "navigate" || event.request.destination === "document";
   const req = isDocument ? new Request(event.request.url, { cache: "no-store" }) : event.request;
-  event.respondWith(fetch(req).catch(() => caches.match(event.request).then((cached) => cached || caches.match("./index.html"))));
+  event.respondWith(fetch(req).catch(() => caches.match(event.request).then((cached) => cached || (isDocument ? caches.match("./index.html") : Response.error()))));
 });
 
 self.addEventListener("push", (event) => {

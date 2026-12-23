@@ -27,3 +27,9 @@ Merkezi oturum; üyeler, roller, içerikler, katılım/yoklama, kilometre, kulü
 - Uygulama içi bildirim merkezi çalışır. Telefonun kilit ekranına gerçek push göndermek için ayrıca Web Push/FCM/APNs sağlayıcısı, servis worker ve kullanıcı izin kaydı gerekir.
 - Oturum açmış kullanıcı profilinden şifresini değiştirebilir. “Şifremi unuttum” e-posta akışı için tüm hesaplarda gerçek e-posta ve Supabase SMTP/redirect ayarı gerekir; sentetik `@accounts.raindogs.local` hesaplarda e-posta kurtarma yapılamaz.
 - Publishable key istemci kodunda bulunabilir; service-role anahtarı ve veritabanı parolası hiçbir zaman repoya veya tarayıcıya konmaz.
+
+## v1.0 bakım sürümü doğrulaması
+
+Node.js 22.13 veya üstüyle `npm test` ve `npm run check` çalıştırılır. `node scripts/smoke.mjs` yapılandırılmış canlı Edge Function’lara veri yazmayan yetkisiz/geçersiz istek kontrolleri gönderir. SQL regresyonları `tests/sql/` altındadır; yalnızca transaction içinde çalıştırılıp `ROLLBACK` yapılmalıdır.
+
+Düzeltmeler, canlı dağıtım kanıtları, yedek konumu ve tamamlanmamış cihaz/operasyon kabulü [v1.0 denetim raporunda](RELEASE_V1_AUDIT.md) kayıtlıdır. Otomatik testlerin geçmesi tek başına fiziksel cihaz veya tam üretim kabulü değildir.

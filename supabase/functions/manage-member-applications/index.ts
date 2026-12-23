@@ -36,6 +36,7 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return reply({ error: "method_not_allowed" }, 405);
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return reply({ error: "Geçersiz istek." }, 400); }
+  if(!body||typeof body!=="object"||Array.isArray(body))return reply({error:"Geçersiz istek."},400);
   const profileId = String(body.profileId || "");
   const action = String(body.action || "");
   const { data: target } = await admin.from("profiles").select("id,nick,charter_id,account_status,requested_member_level,requested_charter_role,requested_national_role").eq("id", profileId).maybeSingle();
@@ -53,6 +54,7 @@ Deno.serve(async (req) => {
   if (!levels.includes(memberLevel)) return reply({ error: "Üyelik statüsü geçersiz." }, 400);
   if (charterRole && !charterRoles.includes(charterRole)) return reply({ error: "Charter görevi geçersiz." }, 400);
   if (nationalRole && (!isNationalGrantor || !nationalRoles.includes(nationalRole))) return reply({ error: "National görev atama yetkin yok." }, 403);
+  if (charterRole === "President" && !isNationalGrantor) return reply({ error: "Başkanlık ataması National onayı gerektirir." }, 403);
   const update = {
     member_level: memberLevel,
     charter_role: charterRole || null,

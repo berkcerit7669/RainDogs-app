@@ -37,9 +37,9 @@ async function profileByIdentifier(identifier: string) {
     const { data } = await admin.from("profiles").select("id,account_status").eq("id", user.id).maybeSingle();
     return data || null;
   }
-  const { data: nickRows } = await admin.from("profiles").select("id,account_status").ilike("nick", identifier).limit(2);
+  const { data: nickRows } = await admin.from("profiles").select("id,account_status").ilike("nick", identifier.replace(/[\\%_]/g, "\\$&")).limit(2);
   if (nickRows?.length === 1 && !String(identifier).toLocaleLowerCase("tr-TR").startsWith("atanmadı-")) return nickRows[0];
-  const { data: nameRows } = await admin.from("profiles").select("id,account_status").ilike("full_name", identifier).limit(2);
+  const { data: nameRows } = await admin.from("profiles").select("id,account_status").ilike("full_name", identifier.replace(/[\\%_]/g, "\\$&")).limit(2);
   return nameRows?.length === 1 ? nameRows[0] : null;
 }
 
@@ -47,6 +47,7 @@ Deno.serve(async (req) => {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
     if (req.method !== "POST") return new Response(JSON.stringify({ error: "method_not_allowed" }), { status: 405, headers });
     const body = await req.json().catch(() => ({}));
+    if(!body||typeof body!=="object"||Array.isArray(body))return generic();
     const identifier = String(body.identifier || body.nick || "").trim();
     if (identifier.length < 2 || identifier.length > 160) return generic();
 
