@@ -56,3 +56,11 @@ Canlı dağıtım ve yayın sonrası doğrulama sonuçları aşağıda ayrıca k
 - `node scripts/smoke.mjs`: beş canlı uç noktada yetkisiz/geçersiz istek kontrolleri başarılı; gerçek üye oturumuyla uçtan uca test değildir.
 - Yayın sonrası 17 profil, 7 Charter, 4 KM, 1 yoklama kaydının sıralı içerik parmak izleri yayın öncesiyle birebir aynı.
 - `client_finalize=false`, `client_approval=false`, RLS kapalı public tablo sayısı `0`.
+
+## Canlı ön yüz sonucu ve erişim engeli
+
+- Kod commit’i: `9de7ab4` (`main` dalına gönderildi).
+- GitHub [Quality](https://github.com/berkcerit7669/RainDogs-app/actions/runs/51209104777) ve [Pages deployment](https://github.com/berkcerit7669/RainDogs-app/actions/runs/51209101743) başarılı.
+- [Canlı site](https://berkcerit7669.github.io/RainDogs-app/) HTTP 200; HTML `supabase-data.js?v=113` / `supabase-auth.js?v=88`, canlı data script’i `pendingKmDecisions`, service worker `raindogs-shell-v75` içeriyor.
+- Görsel tarayıcı denemesi `The browser access host is unavailable` hatası verdi. Bu nedenle görsel/etkileşimli tarayıcı kabulü yapılmış sayılmaz.
+- Yayın sonrası Security Advisor: 5 boolean RLS yardımcı fonksiyonu uyarısı ve 1 kapalı leaked-password-protection uyarısı; yazma yapan iki RPC istemciye kapalı.
