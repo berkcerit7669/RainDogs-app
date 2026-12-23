@@ -58,7 +58,7 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
       ctx.supabaseAdmin.from("announcements").select("*,charters:charter_id(name)").or(national?"id.not.is.null":`scope.in.(national,joint),charter_id.eq.${own}`).order("created_at",{ascending:false}),
       ctx.supabaseAdmin.from("routes").select("*,charters:charter_id(name)").or(national?"id.not.is.null":`scope.in.(national,joint),charter_id.eq.${own}`).order("created_at",{ascending:false}),
       ctx.supabaseAdmin.from("attendance").select("*,profiles:member_id(nick,charter_id)").or(management?"event_id.not.is.null":`member_id.eq.${actor.id}`),
-      ctx.supabaseAdmin.from("km_entries").select("*,profiles:member_id(nick,charter_id)").or(management?"member_id.not.is.null":`member_id.eq.${actor.id}`).order("created_at",{ascending:false}),
+      ctx.supabaseAdmin.from("km_entries").select("*,profiles:member_id(nick,full_name,charter_id)").or(management?"member_id.not.is.null":`member_id.eq.${actor.id}`).order("created_at",{ascending:false}),
       ctx.supabaseAdmin.from("clubhouse_visits").select("*,profiles:member_id(nick),charters:charter_id(name)").or(national?"id.not.is.null":`charter_id.eq.${own}`).order("entered_at",{ascending:false}),
       management?ctx.supabaseAdmin.from("member_notes").select("*,member:member_id(nick),creator:created_by(nick)").or(national?"id.not.is.null":`charter_id.eq.${own}`).order("created_at",{ascending:false}):Promise.resolve({data:[],error:null}),
       ctx.supabaseAdmin.from("notifications").select("*").eq("recipient_id",actor.id).order("created_at",{ascending:false}),
@@ -347,29 +347,42 @@ export default {fetch:withSupabase({auth:"publishable"},async(req,ctx)=>{
     await audit("Kulüp evi Red Light","clubhouse",actor.charter_id);
     return out({item});
   }
-  if(action==="km.submit"){
-    const km=Number(body.km);if(!Number.isFinite(km)||km<=0)return out({error:"Geçerli kilometre gir."},400);const {data:item,error}=await ctx.supabaseAdmin.from("km_entries").insert({member_id:actor.id,route_name:String(body.routeName||"Rota"),km,status:"pending",submitted_by:actor.id}).select().single();if(error)return out({error:error.message},400);return out({item});
-  }
-  if(action==="km.update"){
-    const {data:item}=await ctx.supabaseAdmin.from("km_entries").select("*,profiles:member_id(charter_id)").eq("id",body.id).maybeSingle();if(!item)return out({error:"Kayıt bulunamadı."},404);
-    const own=item.member_id===actor.id,manager=fullNational||item.profiles?.charter_id===actor.charter_id;
-    if(!own&&!manager)return out({error:"Yetkisiz işlem."},403);
-    if(item.status!=="pending")return out({error:"Yalnızca onay bekleyen kayıt düzenlenebilir."},400);
-    const km=Number(body.km);if(!Number.isFinite(km)||km<=0)return out({error:"Geçerli kilometre gir."},400);
-    const {data:saved,error}=await ctx.supabaseAdmin.from("km_entries").update({route_name:String(body.routeName||item.route_name),km}).eq("id",body.id).select().single();if(error)return out({error:error.message},400);
-    await audit("Kilometre talebi düzenlendi","km",body.id,{km});return out({item:saved});
-  }
-  if(action==="km.approve"){
-    const {data:item}=await ctx.supabaseAdmin.from("km_entries").select("*,profiles:member_id(charter_id)").eq("id",body.id).maybeSingle();if(!item||(!fullNational&&item.profiles?.charter_id!==actor.charter_id))return out({error:"Yetkisiz işlem."},403);
-    const {data:saved,error}=await ctx.supabaseAdmin.from("km_entries").update({status:body.approve===false?"rejected":"active",approved_by:actor.id}).eq("id",body.id).select().single();if(error)return out({error:error.message},400);await audit(body.approve===false?"Kilometre reddedildi":"Kilometre onaylandı","km",body.id,{km:item.km});await notify({recipient_id:item.member_id,type:"Kilometre",title:body.approve===false?"Kilometre reddedildi":"Kilometre onaylandı",body:`${item.route_name} · ${item.km} km`,action_path:"km"});return out({item:saved});
-  }
-  if(action==="km.delete"){
-    const {data:item}=await ctx.supabaseAdmin.from("km_entries").select("*,profiles:member_id(charter_id)").eq("id",body.id).maybeSingle();if(!item)return out({error:"Kayıt bulunamadı."},404);
-    const own=item.member_id===actor.id,manager=fullNational||item.profiles?.charter_id===actor.charter_id;
-    if(!own&&!manager)return out({error:"Yetkisiz işlem."},403);
-    if(item.status!=="pending")return out({error:"Yalnızca onay bekleyen kayıt silinebilir."},400);
-    const {error}=await ctx.supabaseAdmin.from("km_entries").delete().eq("id",body.id);if(error)return out({error:error.message},400);
-    await audit("Kilometre talebi silindi","km",body.id,{km:item.km});return out({ok:true});
+  if(["km.submit","km.update","km.approve","km.delete"].includes(action)){
+    const db=ctx.supabaseAdmin;
+    const km=Number(body.km),route=String(body.routeName??"").trim(),proof=String(body.proof??"").trim();
+    if(action==="km.submit"||action==="km.update"){
+      if(!Number.isInteger(km)||km<1||km>3000||!route||route.length>250||proof.length>1000)
+        return out({error:"Rota (1–250 karakter), tam kilometre (1–3000) ve en fazla 1000 karakterlik not gir."},400);
+    }
+    if(action==="km.submit"){
+      const row={member_id:actor.id,route_name:route,km,status:"pending",submitted_by:actor.id,...(proof?{proof}:{})};
+      const {data:item,error}=await db.from("km_entries").insert(row).select().single();
+      if(error)return out({error:error.message},400);
+      return out({item});
+    }
+    const {data:item,error:lookupError}=await db.from("km_entries").select("*,profiles:member_id(charter_id)").eq("id",body.id).maybeSingle();
+    if(lookupError)return out({error:lookupError.message},400);
+    if(!item)return out({error:"Kayıt bulunamadı."},404);
+    const review=action==="km.approve";
+    const manager=fullNational||(national&&!!actor.charter_id&&actor.charter_id===item.profiles?.charter_id);
+    if(!manager&&(review||item.member_id!==actor.id))return out({error:"Yetkisiz işlem."},403);
+    if(review&&typeof body.approve!=="boolean")return out({error:"Onay veya ret kararı gerekli."},400);
+    const conflict=()=>out({error:"Kayıt değişti veya sonuçlandı. Listeyi yenile."},409);
+    if(item.status!=="pending")return conflict();
+    const removing=action==="km.delete";
+    const patch=review?{status:body.approve?"active":"rejected",approved_by:actor.id}
+      :{route_name:route,km,...(body.proof!==undefined?{proof}: {})};
+    const table=db.from("km_entries");
+    const mutation=removing?table.delete():table.update(patch);
+    const {data:saved,error}=await mutation.eq("id",item.id).eq("member_id",item.member_id)
+      .eq("status","pending").eq("km",item.km).eq("route_name",item.route_name).select().maybeSingle();
+    if(error)return out({error:error.message},400);
+    if(!saved)return conflict();
+    const title=review?(body.approve?"Kilometre onaylandı":"Kilometre reddedildi")
+      :(removing?"Kilometre talebi silindi":"Kilometre talebi düzenlendi");
+    await audit(title,"km",item.id,{km:saved.km});
+    if(review)await notify({recipient_id:item.member_id,type:"Kilometre",title,body:`${saved.route_name} · ${saved.km} km`,action_path:"km"});
+    return out(removing?{ok:true}:{item:saved});
   }
   if(action==="attendance.set"){
     const {data:event}=await ctx.supabaseAdmin.from("events").select("owner_charter_id").eq("id",body.eventId).maybeSingle();if(!event)return out({error:"Etkinlik bulunamadı."},404);const canManageAttendance=manages("event",event.owner_charter_id)||actor.national_role==="National Road Captain";if(!canManageAttendance)return out({error:"Yoklama yönetimi yetkin yok."},403);
