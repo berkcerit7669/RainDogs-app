@@ -40,3 +40,10 @@ for(const action of ['finance.save','discipline.save','board.create','archive.up
 for(const endpoint of ['https://127.0.0.1/push','https://example.com/push','http://fcm.googleapis.com/push','https://fcm.googleapis.com.evil.invalid/push'])test(`Push rejects untrusted destination ${endpoint}`,async()=>{assert.equal((await harness().run('push.subscribe',{endpoint,keys:{p256dh:'x',auth:'y'}})).status,400)});
 test('Push accepts established provider',async()=>{assert.equal((await harness().run('push.subscribe',{endpoint:'https://fcm.googleapis.com/fcm/send/test',keys:{p256dh:'x',auth:'y'}})).status,200)});
 test('Charter emergency data stays in own charter',async()=>{const h=harness({charter_role:'President'},{profiles:[{id:'one',charter_id:'a'},{id:'two',charter_id:'b'}],emergency_profiles:[{member_id:'one'},{member_id:'two'}]});const r=await h.run('bootstrap');assert.equal(r.status,200);assert.deepEqual((await r.json()).emergencyProfiles,[{member_id:'one'}])});
+for(const [actor,owner,scope,expected] of [
+ [{charter_role:'President'},'a','charter',200],
+ [{charter_role:'President'},'b','charter',403],
+ [{charter_role:'Secretary'},'a','charter',403],
+ [{national_role:'National Sgt. at Arms'},'a','national',403],
+ [{national_role:'National Secretary'},'a','national',200]
+])test(`Event archive scope ${JSON.stringify(actor)} / ${owner} / ${scope}`,async()=>{const h=harness(actor,{events:{id:'event',owner_charter_id:owner,scope}});assert.equal((await h.run('content.archive',{kind:'event',id:'event'})).status,expected);if(expected===200){assert.equal(h.calls.find(c=>c.op==='update').value.status,'archived');assert.ok(!h.calls.some(c=>c.op==='delete'||c.table==='km_entries'||c.table==='attendance'))}else assert.ok(!h.calls.some(c=>c.op==='update'))});
